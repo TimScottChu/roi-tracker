@@ -66,7 +66,7 @@ const mig = R.validate({ version: 1, items: [{ id: 'm', name: 'Coffee', mode: 't
 assert.deepStrictEqual(mig.items[0].references.map(r => [r.name, r.value]), [['Baseline', 189]]);
 assert.deepStrictEqual(mig.items[0].presets, []);
 
-// Running costs/uses count immediately; only capex waits for Include
+// First running cost and uses count immediately; later running costs and capex wait for Include
 const d2 = R.emptyData();
 const meals = R.addItem(d2, 'Meals', [], 'track', [{ name: 'Konbini', value: 550 }, { name: 'Restaurant', value: 1200 }]);
 R.addCost(meals, { amount: 3000, kind: 'running', date: '2026-11-01' });
@@ -76,16 +76,24 @@ c = R.calc(meals);
 assert.strictEqual(c.track.rate, 500);                                     // 3000 / 6, no button needed
 assert.strictEqual(c.track.saved, 1600); assert.strictEqual(R.totals(d2).net, 1600);
 assert(Math.abs(c.track.avgRef - 4600 / 6) < 1e-9);
-// A second shop counts right away: the rate jumps, then eases as meals are logged
+// A second shop waits until Include; meals keep counting meanwhile
 R.addCost(meals, { amount: 2400, kind: 'running', date: '2026-11-07' });
-assert.strictEqual(R.calc(meals).track.rate, 5400 / 6);                    // 900
+c = R.calc(meals);
+assert.strictEqual(c.track.rate, 500); assert.strictEqual(c.track.pendingRunning, 2400);
+assert.strictEqual(c.track.canIncludeRunning, true); assert.strictEqual(c.track.runningPreview, 900);
+assert.strictEqual(c.settledNet, c.track.value - 3000);
 R.addUse(meals, { value: 550, qty: 3, date: '2026-11-08' });
+assert.strictEqual(R.settleCapex(meals), 0);                               // capex Include leaves running alone
+assert.strictEqual(R.settleRunning(meals), 1);
 assert.strictEqual(R.calc(meals).track.rate, 5400 / 9);                    // 600
+assert.strictEqual(R.undoSettle(meals), true);
+assert.strictEqual(R.calc(meals).track.pendingRunning, 2400);
+assert.strictEqual(R.settleRunning(meals), 1);
 // Capex is pending until Include; cost side only; preview shows the effect
 R.addCost(meals, { amount: 900, kind: 'capex', date: '2026-11-08' });
 c = R.calc(meals);
 assert.strictEqual(c.track.rate, 600); assert.strictEqual(c.track.pendingCapex, 900);
-assert.strictEqual(c.track.canIncludeCapex, true); assert.strictEqual(c.track.canUndo, false);
+assert.strictEqual(c.track.canIncludeCapex, true); assert.strictEqual(c.track.canUndo, true);
 assert(Math.abs(c.track.capexPreview - 6300 / 9) < 1e-9);                  // 700
 assert.strictEqual(c.settledNet, c.track.value - 5400);                    // pending capex not in totals
 assert.strictEqual(R.settleCapex(meals), 1);
@@ -96,7 +104,10 @@ assert.strictEqual(R.settleCapex(meals), 0);                               // no
 // Undo reverts the include; a second undo has nothing left
 assert.strictEqual(R.undoSettle(meals), true);
 c = R.calc(meals); assert.strictEqual(c.track.rate, 600); assert.strictEqual(c.track.pendingCapex, 900);
+assert.strictEqual(R.undoSettle(meals), true);                             // then the running include
+assert.strictEqual(R.calc(meals).track.pendingRunning, 2400);
 assert.strictEqual(R.undoSettle(meals), false);
+R.settleRunning(meals);
 // Uses but no costs: no rate (not a misleading 0/use)
 const bare = R.addItem(d2, 'Bare', [], 'track', [{ name: 'Baseline', value: 100 }]);
 R.addUse(bare, { value: 100, qty: 2 });
@@ -154,5 +165,16 @@ fst.setItem(R.FKEY, JSON.stringify([{ id: 'x', text: 'ok', date: '2026-01-01', k
 assert.strictEqual(R.loadFeedback(fst).length, 1);
 // Feedback is independent of main data
 assert.notStrictEqual(R.FKEY, R.KEY);
+
+// Reorder main list, also within a filtered tab; order survives save/load
+const d3 = R.emptyData();
+const a = R.addItem(d3, 'A', []), b = R.addItem(d3, 'B', [], 'track', [{ name: 'x', value: 1 }]), cc = R.addItem(d3, 'C', []);
+const names = () => d3.items.map(i => i.name).join('');
+assert.strictEqual(R.moveItem(d3, a.id, -1, 'all'), false);
+assert.strictEqual(R.moveItem(d3, cc.id, 1, 'all'), false);
+assert.strictEqual(R.moveItem(d3, cc.id, -1, 'roi'), true); assert.strictEqual(names(), 'CBA');
+assert.strictEqual(R.moveItem(d3, b.id, -1, 'all'), true); assert.strictEqual(names(), 'BCA');
+const st3 = mem(); R.save(d3, st3);
+assert.strictEqual(R.load(st3).data.items.map(i => i.name).join(''), 'BCA');
 
 console.log('all core tests passed');

@@ -65,6 +65,7 @@
   function val(form, name) { return form.elements[name].value; }
 
   var filter = 'all';
+  var reordering = false;
 
   // ROI = pay back a purchase through use; Tracking = compare unit cost to a baseline per use.
   function modeToggle(selected) {
@@ -118,14 +119,32 @@
       app.appendChild(tabs);
     }
 
-    data.items.filter(function (it) { return filter === 'all' || it.mode === filter; }).forEach(function (it) {
+    if (data.items.length > 1) {
+      app.appendChild(h('div', { class: 'toolbar reorder' },
+        h('button', { class: 'mini', type: 'button', text: reordering ? 'Done' : 'Reorder', 'aria-pressed': String(reordering),
+          onclick: function () { reordering = !reordering; renderList(); } })));
+    }
+
+    var shown = data.items.filter(function (it) { return filter === 'all' || it.mode === filter; });
+    function moveButton(it, dir, disabled) {
+      return h('button', { class: 'mini move', type: 'button', text: dir < 0 ? '\u25b2' : '\u25bc', disabled: disabled,
+        'aria-label': 'Move ' + it.name + (dir < 0 ? ' up' : ' down'),
+        onclick: function () { if (R.moveItem(data, it.id, dir, filter) && persist()) renderList(); } });
+    }
+    shown.forEach(function (it, idx) {
+      if (reordering && data.items.length > 1) {
+        app.appendChild(h('div', { class: 'card row' },
+          h('span', { class: 'name', text: it.name }),
+          h('span', { class: 'row-tools' }, moveButton(it, -1, idx === 0), moveButton(it, 1, idx === shown.length - 1))));
+        return;
+      }
       var c = R.calc(it);
       var sub, right;
       if (it.mode === 'track') {
         var tr = c.track;
         if (tr.rate != null) {
           right = h('span', { class: 'big ' + (tr.rate <= tr.avgRef ? 'good' : 'bad'), text: fmt(tr.rate) + '/use' });
-          sub = tr.uses + ' uses · saved ' + fmtSigned(tr.saved) + (tr.canIncludeCapex ? ' · capex pending' : '');
+          sub = tr.uses + ' uses · saved ' + fmtSigned(tr.saved) + (tr.canIncludeCapex || tr.canIncludeRunning ? ' · cost pending' : '');
         } else {
           right = h('span', { class: 'big muted', text: '–' });
           sub = 'Log a cost (groceries, beans) and meals to start';
@@ -156,7 +175,7 @@
       h('div', { 'data-for': 'track', hidden: true },
         field('Reference prices: what one use would cost otherwise (name price, comma separated)',
           h('input', { name: 'refs', placeholder: 'Konbini 550, Restaurant 1200', inputmode: 'text' })),
-        h('p', { class: 'muted', text: 'Log groceries or beans as Running costs. Per-use cost is computed over closed batches (each purchase until the next).' })),
+        h('p', { class: 'muted', text: 'Log groceries or beans as Running costs. After the first one, each purchase stays pending until you press Include.' })),
       field('First cost (optional)', h('input', { name: 'cost', type: 'number', inputmode: 'decimal', min: '0', step: 'any', placeholder: '45000' })),
       field('First cost type', h('select', { name: 'kind' },
         h('option', { value: 'capex', text: 'Capex (one-off purchase)' }),
@@ -300,7 +319,7 @@
       summary.appendChild(h('div', { class: 'row' }, h('span', { class: 'muted', text: 'Running Unit Cost' }),
         h('span', { class: 'row-tools' },
           tr.canUndo ? h('button', { class: 'mini', type: 'button', text: 'Undo include', onclick: function () {
-            if (R.undoSettle(it) && persist()) { toast('Undid last capex include'); renderDetail(id); }
+            if (R.undoSettle(it) && persist()) { toast('Undid last include'); renderDetail(id); }
           } }) : null,
           h('span', { class: 'tag', text: 'Tracking' }))));
       summary.appendChild(h('div', { class: 'big ' + (tr.rate != null ? (diff >= 0 ? 'good' : 'bad') : 'muted'), text: tr.rate != null ? fmt(tr.rate) + '/use' : '–' }));
@@ -310,7 +329,12 @@
       summary.appendChild(h('div', { class: 'stats' },
         h('div', null, h('span', { class: 'muted', text: 'Uses' }), h('b', { text: String(tr.uses) })),
         h('div', null, h('span', { class: 'muted', text: 'Saved' }), h('b', { text: fmtSigned(tr.saved) })),
-        h('div', null, h('span', { class: 'muted', text: 'Running costs' }), h('b', { text: fmt(tr.runningCost) })),
+        h('div', null, h('span', { class: 'muted', text: 'Running costs' }),
+          h('b', { text: fmt(tr.runningCost) + ' counted' }),
+          tr.canIncludeRunning ? h('span', { class: 'muted small', text: fmt(tr.pendingRunning) + ' pending' +
+            (tr.runningPreview != null ? ' \u2192 ' + fmt(tr.runningPreview) + '/use' : '') }) : null,
+          h('button', { class: 'mini solid', type: 'button', text: 'Include', disabled: !tr.canIncludeRunning,
+            'aria-label': 'Include running costs', onclick: function () { act(R.settleRunning, 'Running costs included'); } })),
         h('div', null, h('span', { class: 'muted', text: 'Capex' }),
           h('b', { text: tr.pendingCapex > 0 ? fmt(tr.pendingCapex) + ' pending' : (tr.countedCapex > 0 ? fmt(tr.countedCapex) + ' counted' : '\u2013') }),
           tr.capexPreview != null ? h('span', { class: 'muted small', text: '\u2192 ' + fmt(tr.capexPreview) + '/use' }) : null,
@@ -362,11 +386,12 @@
     it.costs.forEach(function (x) { entries.push({ t: 'costs', e: x }); });
     it.uses.forEach(function (x) { entries.push({ t: 'uses', e: x }); });
     entries.sort(function (a, b) { return a.e.date < b.e.date ? 1 : a.e.date > b.e.date ? -1 : (a.e.id < b.e.id ? 1 : -1); });
+    var waiting = track ? R.pendingCosts(it, 'running').concat(R.pendingCosts(it, 'capex')) : [];
     var list = h('ul', { class: 'hist scroll' });
     entries.forEach(function (x) {
       var e = x.e, isCost = x.t === 'costs';
       var label = isCost ? (e.kind === 'capex' ? 'Capex' : 'Running') : ('Use' + (e.refName ? ' · ' + e.refName : '') + (e.qty !== 1 ? ' ×' + e.qty : ''));
-      var pending = track && isCost && e.kind === 'capex' && e.settleId == null;
+      var pending = waiting.indexOf(e) >= 0;
       list.appendChild(h('li', null,
         h('div', { class: 'grow' }, h('div', { text: label + (e.note ? ' · ' + e.note : '') }),
           h('div', { class: 'muted', text: e.date + (pending ? ' · pending' : '') })),

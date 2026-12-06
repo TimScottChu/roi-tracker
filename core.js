@@ -69,12 +69,22 @@
     return out;
   }
 
-  // Tracking items: running costs and uses count immediately. Capex is pending until you
-  // press Include. Running Unit Cost = (all running costs + included capex) / all uses.
+  // Tracking items: the first running cost and all uses count immediately. Later running costs
+  // and all capex are pending until you press their Include.
+  // Running Unit Cost = counted costs / all uses.
+  function pendingCosts(item, kind) {
+    var first = (item.costs || []).filter(function (c) { return c.kind === 'running'; })[0];
+    return (item.costs || []).filter(function (c) {
+      return c.kind === kind && c.settleId == null && c !== first;
+    });
+  }
+
   function trackStats(item) {
-    var t = { runningCost: 0, countedCapex: 0, pendingCapex: 0, uses: 0, value: 0 };
+    var t = { runningCost: 0, countedCapex: 0, pendingCapex: 0, pendingRunning: 0, uses: 0, value: 0 };
+    var waiting = pendingCosts(item, 'running');
     (item.costs || []).forEach(function (c) {
       if (c.kind === 'capex') { if (c.settleId != null) t.countedCapex += c.amount; else t.pendingCapex += c.amount; }
+      else if (waiting.indexOf(c) >= 0) t.pendingRunning += c.amount;
       else t.runningCost += c.amount;
     });
     (item.uses || []).forEach(function (u) { t.uses += u.qty; t.value += u.value * u.qty; });
@@ -83,22 +93,26 @@
     t.avgRef = t.uses > 0 ? t.value / t.uses : null;                              // avg reference price
     t.saved = t.value - t.countedCost;
     t.capexPreview = t.pendingCapex > 0 && t.uses > 0 ? (t.countedCost + t.pendingCapex) / t.uses : null;
+    t.runningPreview = t.pendingRunning > 0 && t.uses > 0 ? (t.countedCost + t.pendingRunning) / t.uses : null;
     t.canIncludeCapex = t.pendingCapex > 0;
+    t.canIncludeRunning = waiting.length > 0;
     t.canUndo = (item.settles || []).length > 0;
     return t;
   }
 
   /* ---------- Include / Undo (Tracking capex) ---------- */
 
-  // Count all pending capex. Returns how many entries changed.
-  function settleCapex(item) {
-    var pend = item.costs.filter(function (c) { return c.kind === 'capex' && c.settleId == null; });
+  // Count all pending costs of one kind. Returns how many entries changed.
+  function settle(item, kind) {
+    var pend = pendingCosts(item, kind);
     if (!pend.length) return 0;
     item.settleSeq = (item.settleSeq || 0) + 1;
     pend.forEach(function (e) { e.settleId = item.settleSeq; });
-    item.settles = (item.settles || []).concat([{ id: item.settleSeq, kind: 'capex' }]);
+    item.settles = (item.settles || []).concat([{ id: item.settleSeq, kind: kind }]);
     return pend.length;
   }
+  function settleCapex(item) { return settle(item, 'capex'); }
+  function settleRunning(item) { return settle(item, 'running'); }
 
   // Revert the most recent Include. Returns true if something was undone.
   function undoSettle(item) {
@@ -175,7 +189,7 @@
       if (Array.isArray(raw.settles)) {
         raw.settles.forEach(function (x) {
           if (x && cleanSettle(x.id) != null) {
-            item.settles.push({ id: x.id, kind: 'capex' }); if (x.id > maxId) maxId = x.id;
+            item.settles.push({ id: x.id, kind: x.kind === 'running' ? 'running' : 'capex' }); if (x.id > maxId) maxId = x.id;
           }
         });
       }
@@ -253,6 +267,17 @@
 
   function removeItem(data, id) {
     data.items = data.items.filter(function (i) { return i.id !== id; });
+  }
+
+  // Move an item one place up (dir -1) or down (dir 1) among the items of `mode` ('all' = any).
+  function moveItem(data, id, dir, mode) {
+    var shown = data.items.filter(function (i) { return !mode || mode === 'all' || i.mode === mode; });
+    var pos = shown.map(function (i) { return i.id; }).indexOf(id);
+    var other = shown[pos + dir];
+    if (pos < 0 || !other) return false;
+    var a = data.items.indexOf(shown[pos]), b = data.items.indexOf(other);
+    data.items[a] = other; data.items[b] = shown[pos];
+    return true;
   }
 
   // Parse "170, 250" -> [170, 250]; returns null if any token is invalid.
@@ -339,7 +364,8 @@
     calc: calc, totals: totals, validate: validate, load: load, save: save,
     addItem: addItem, findItem: findItem, addCost: addCost, addUse: addUse,
     removeEntry: removeEntry, removeItem: removeItem, parsePresets: parsePresets,
-    settleCapex: settleCapex, undoSettle: undoSettle,
+    settleCapex: settleCapex, settleRunning: settleRunning, undoSettle: undoSettle,
+    moveItem: moveItem, pendingCosts: pendingCosts,
     parseReferences: parseReferences, refsToText: refsToText, setReferences: setReferences,
     FKEY: FKEY, loadFeedback: loadFeedback, saveFeedback: saveFeedback, addNote: addNote, formatFeedback: formatFeedback
   };
